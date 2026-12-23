@@ -1,0 +1,16 @@
+# Node / Vite
+game/node_modules/
+game/dist/
+*.log
+
+# .NET / C#
+launcher/bin/
+launcher/obj/
+*.user
+*.suo
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
