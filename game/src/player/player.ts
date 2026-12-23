@@ -17,6 +17,8 @@ import {
   WATER_GRAVITY,
 } from '../voxel/constants';
 import { getProceduralAtlas } from '../voxel/atlas';
+import { ItemStack } from '../inventory/items';
+import { HeldItemViewmodel } from './viewmodel';
 
 export interface PlayerInputState {
   forward: boolean;
@@ -66,9 +68,8 @@ export class PlayerController {
   private stepDistAcc = 0;
   private wasInWater = false;
 
-  // Viewmodel + mining overlay visuals
-  readonly viewmodelGroup = new THREE.Group();
-  private armMesh: THREE.Mesh;
+  // 3D Held-item viewmodel + mining overlay visuals
+  readonly viewmodel: HeldItemViewmodel;
   private swingProgress = 0;
   private bobPhase = 0;
 
@@ -106,23 +107,13 @@ export class PlayerController {
     this.crackMesh.renderOrder = 5;
     this.scene.add(this.crackMesh);
 
-    // Subtle first-person swinging hand/tool viewmodel attached to camera
-    const armGeo = new THREE.BoxGeometry(0.18, 0.18, 0.52);
-    const armMat = new THREE.MeshLambertMaterial({ color: 0xd7a882 });
-    this.armMesh = new THREE.Mesh(armGeo, armMat);
-    this.armMesh.position.set(0.36, -0.32, -0.52);
-    this.armMesh.rotation.set(0.25, -0.22, 0.08);
-    this.viewmodelGroup.add(this.armMesh);
-    this.camera.add(this.viewmodelGroup);
+    // First-person 3D held item / block / tool / arm viewmodel
+    this.viewmodel = new HeldItemViewmodel();
+    this.camera.add(this.viewmodel.group);
   }
 
-  setViewmodelColor(hex: number, isTool = false) {
-    (this.armMesh.material as THREE.MeshLambertMaterial).color.setHex(hex);
-    if (isTool) {
-      this.armMesh.scale.set(0.55, 0.55, 1.35);
-    } else {
-      this.armMesh.scale.set(1, 1, 1);
-    }
+  setHeldItem(stack: ItemStack | null) {
+    this.viewmodel.setHeldItem(stack);
   }
 
   triggerSwing() {
@@ -472,15 +463,11 @@ export class PlayerController {
     this.camera.rotation.x = this.pitch;
     this.camera.rotation.z = 0;
 
-    // Animate swinging viewmodel
+    // Animate swinging held-item viewmodel
     if (this.swingProgress > 0) {
       this.swingProgress = Math.max(0, this.swingProgress - dt * 5.5);
     }
-    const swing = Math.sin(this.swingProgress * Math.PI);
-    const bobX = Math.cos(this.bobPhase) * 0.025;
-    const bobY = Math.abs(Math.sin(this.bobPhase)) * 0.028;
-    this.armMesh.position.set(0.36 + bobX - swing * 0.14, -0.32 - bobY - swing * 0.08, -0.52 - swing * 0.12);
-    this.armMesh.rotation.set(0.25 - swing * 0.95, -0.22 + swing * 0.4, 0.08 + swing * 0.25);
+    this.viewmodel.update(dt, this.swingProgress, this.bobPhase);
   }
 
   serialize(): SerializedPlayer {
@@ -516,8 +503,7 @@ export class PlayerController {
     this.scene.remove(this.crackMesh);
     this.crackMesh.geometry.dispose();
     this.crackMaterial.dispose();
-    this.camera.remove(this.viewmodelGroup);
-    this.armMesh.geometry.dispose();
-    (this.armMesh.material as THREE.Material).dispose();
+    this.camera.remove(this.viewmodel.group);
+    this.viewmodel.dispose();
   }
 }

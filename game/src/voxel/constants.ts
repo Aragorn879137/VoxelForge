@@ -30,6 +30,7 @@ export interface GameSettings {
   fov: number;
   mouseSensitivity: number;
   smoothLighting: boolean;
+  shadersEnabled: boolean;
   difficulty: Difficulty;
   masterVolume: number;
   sfxVolume: number;
@@ -42,6 +43,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   fov: 75,
   mouseSensitivity: 1.0,
   smoothLighting: true,
+  shadersEnabled: false,
   difficulty: 'peaceful',
   masterVolume: 0.7,
   sfxVolume: 0.85,

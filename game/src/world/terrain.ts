@@ -11,6 +11,18 @@ export interface ColumnSample {
   mountainness: number;
 }
 
+export interface VillageInfo {
+  rx: number;
+  rz: number;
+  cx: number;
+  cy: number;
+  cz: number;
+  wood: 'oak' | 'birch';
+}
+
+const VILLAGE_GRID = 128;
+const VILLAGE_RADIUS = 22;
+
 export class TerrainGenerator {
   readonly seedInt: number;
   private continent: SimplexNoise;
@@ -290,7 +302,10 @@ export class TerrainGenerator {
       }
     }
 
-    // 3. Apply saved player deltas
+    // 2.5. Deterministic procedural villages (cross-chunk well, gravel paths, cottages, blacksmith, farm, lampposts)
+    this.stampVillagesIntoChunk(blocks, baseX, baseZ);
+
+    // 3. Apply saved player deltas (player edits always win over generated terrain & villages)
     if (deltas) {
       for (const [idx, val] of deltas.entries()) {
         if (idx >= 0 && idx < CHUNK_VOLUME) {
@@ -300,6 +315,305 @@ export class TerrainGenerator {
     }
 
     return blocks;
+  }
+
+  private villageCache = new Map<string, VillageInfo | null>();
+
+  getVillageInRegion(rx: number, rz: number): VillageInfo | null {
+    const key = `${rx},${rz}`;
+    if (this.villageCache.has(key)) {
+      return this.villageCache.get(key) ?? null;
+    }
+
+    const isSpawnRegion = rx === 0 && rz === 0;
+    // Outside spawn region, ~55% of regions attempt to host a village
+    if (!isSpawnRegion && hash2DInt(rx, rz, this.seedInt + 7001) > 0.55) {
+      this.villageCache.set(key, null);
+      return null;
+    }
+
+    const attempts = isSpawnRegion ? 14 : 5;
+    for (let a = 0; a < attempts; a++) {
+      const ox = 28 + Math.floor(hash2DInt(rx * 17 + a, rz * 31 + 3, this.seedInt + 7013) * (VILLAGE_GRID - 56));
+      const oz = 28 + Math.floor(hash2DInt(rx * 29 + 7, rz * 19 + a, this.seedInt + 7027) * (VILLAGE_GRID - 56));
+      const cx = rx * VILLAGE_GRID + ox;
+      const cz = rz * VILLAGE_GRID + oz;
+
+      // Avoid placing the village directly on top of world origin (0,0) spawn point
+      if (isSpawnRegion && Math.hypot(cx, cz) < 32) continue;
+
+      const col = this.sampleColumn(cx, cz);
+      if (col.height <= SEA_LEVEL + 2 || col.height > 68) continue;
+      if (col.biome === 'river' || col.biome === 'mountains' || col.riverMask > 0.14) continue;
+
+      // Verify reasonable terrain flatness across village footprint
+      let flat = true;
+      for (let dz = -14; dz <= 14 && flat; dz += 14) {
+        for (let dx = -14; dx <= 14; dx += 14) {
+          const nb = this.sampleColumn(cx + dx, cz + dz);
+          if (nb.height <= SEA_LEVEL || Math.abs(nb.height - col.height) > 6) {
+            flat = false;
+            break;
+          }
+        }
+      }
+      if (!flat && !(isSpawnRegion && a >= attempts - 3)) continue;
+
+      const wood: 'oak' | 'birch' =
+        col.biome === 'birch_forest' || hash2DInt(cx, cz, this.seedInt + 7043) > 0.7 ? 'birch' : 'oak';
+      const info: VillageInfo = { rx, rz, cx, cy: col.height, cz, wood };
+      this.villageCache.set(key, info);
+      return info;
+    }
+
+    this.villageCache.set(key, null);
+    return null;
+  }
+
+  getNearestVillage(wx: number, wz: number, searchRegions = 3): VillageInfo | null {
+    const baseRx = Math.floor(wx / VILLAGE_GRID);
+    const baseRz = Math.floor(wz / VILLAGE_GRID);
+    let best: VillageInfo | null = null;
+    let bestDistSq = Infinity;
+
+    for (let dz = -searchRegions; dz <= searchRegions; dz++) {
+      for (let dx = -searchRegions; dx <= searchRegions; dx++) {
+        const v = this.getVillageInRegion(baseRx + dx, baseRz + dz);
+        if (!v) continue;
+        const dSq = (v.cx - wx) * (v.cx - wx) + (v.cz - wz) * (v.cz - wz);
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          best = v;
+        }
+      }
+    }
+    return best;
+  }
+
+  private stampVillagesIntoChunk(blocks: Uint8Array, baseX: number, baseZ: number) {
+    const minRx = Math.floor((baseX - VILLAGE_RADIUS - 4) / VILLAGE_GRID);
+    const maxRx = Math.floor((baseX + CHUNK_SIZE + VILLAGE_RADIUS + 4) / VILLAGE_GRID);
+    const minRz = Math.floor((baseZ - VILLAGE_RADIUS - 4) / VILLAGE_GRID);
+    const maxRz = Math.floor((baseZ + CHUNK_SIZE + VILLAGE_RADIUS + 4) / VILLAGE_GRID);
+
+    const setWB = (wx: number, wy: number, wz: number, id: BlockId) => {
+      if (wy < 1 || wy >= CHUNK_HEIGHT - 1) return;
+      const lx = wx - baseX;
+      const lz = wz - baseZ;
+      if (lx < 0 || lx >= CHUNK_SIZE || lz < 0 || lz >= CHUNK_SIZE) return;
+      blocks[blockIndex(lx, wy, lz)] = id;
+    };
+
+    const getWB = (wx: number, wy: number, wz: number): BlockId => {
+      if (wy < 0 || wy >= CHUNK_HEIGHT) return BlockId.AIR;
+      const lx = wx - baseX;
+      const lz = wz - baseZ;
+      if (lx < 0 || lx >= CHUNK_SIZE || lz < 0 || lz >= CHUNK_SIZE) return BlockId.AIR;
+      return blocks[blockIndex(lx, wy, lz)] as BlockId;
+    };
+
+    for (let rz = minRz; rz <= maxRz; rz++) {
+      for (let rx = minRx; rx <= maxRx; rx++) {
+        const v = this.getVillageInRegion(rx, rz);
+        if (!v) continue;
+
+        // Fast chunk-vs-village AABB rejection
+        if (
+          v.cx + VILLAGE_RADIUS + 2 < baseX ||
+          v.cx - VILLAGE_RADIUS - 2 >= baseX + CHUNK_SIZE ||
+          v.cz + VILLAGE_RADIUS + 2 < baseZ ||
+          v.cz - VILLAGE_RADIUS - 2 >= baseZ + CHUNK_SIZE
+        ) {
+          continue;
+        }
+
+        const logId = v.wood === 'birch' ? BlockId.BIRCH_LOG : BlockId.OAK_LOG;
+        const planksId = v.wood === 'birch' ? BlockId.BIRCH_PLANKS : BlockId.OAK_PLANKS;
+
+        // 1. Gravel crossroads (3 blocks wide, +/-19 blocks along X and Z)
+        for (let d = -19; d <= 19; d++) {
+          for (let w = -1; w <= 1; w++) {
+            const pts: [number, number][] = [
+              [v.cx + d, v.cz + w],
+              [v.cx + w, v.cz + d],
+            ];
+            for (const [px, pz] of pts) {
+              if (Math.abs(px - v.cx) <= 2 && Math.abs(pz - v.cz) <= 2) continue;
+              const py = Math.max(SEA_LEVEL + 1, this.sampleColumn(px, pz).height);
+              setWB(px, py, pz, BlockId.GRAVEL);
+              // Support under path if over water/dip, clear trees above path
+              for (let sy = py - 1; sy >= py - 3; sy--) {
+                const cur = getWB(px, sy, pz);
+                if (cur === BlockId.AIR || cur === BlockId.WATER) setWB(px, sy, pz, BlockId.DIRT);
+              }
+              for (let ay = py + 1; ay <= py + 6; ay++) {
+                setWB(px, ay, pz, BlockId.AIR);
+              }
+            }
+          }
+        }
+
+        // 2. Central Town Well (5x5 at v.cx, v.cz)
+        const wy = v.cy;
+        for (let dz = -2; dz <= 2; dz++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            const wx = v.cx + dx;
+            const wz = v.cz + dz;
+            const isEdge = Math.abs(dx) === 2 || Math.abs(dz) === 2;
+            const isCorner = Math.abs(dx) === 2 && Math.abs(dz) === 2;
+
+            // Foundation under well
+            for (let sy = wy - 4; sy <= wy; sy++) {
+              if (isEdge || sy === wy - 4) {
+                setWB(wx, sy, wz, BlockId.COBBLESTONE);
+              } else {
+                setWB(wx, sy, wz, BlockId.WATER);
+              }
+            }
+            // Clear air above well
+            for (let ay = wy + 1; ay <= wy + 6; ay++) setWB(wx, ay, wz, BlockId.AIR);
+
+            if (isEdge) setWB(wx, wy + 1, wz, BlockId.COBBLESTONE);
+            if (isCorner) {
+              setWB(wx, wy + 2, wz, logId);
+              setWB(wx, wy + 3, wz, logId);
+            }
+            // Roof
+            setWB(wx, wy + 4, wz, planksId);
+          }
+        }
+        setWB(v.cx, wy + 5, v.cz, planksId);
+        setWB(v.cx + 2, wy + 2, v.cz, BlockId.TORCH);
+        setWB(v.cx - 2, wy + 2, v.cz, BlockId.TORCH);
+
+        // 3. Village Houses & Workshop in the 4 quadrants
+        const buildHouse = (
+          hx: number,
+          hz: number,
+          doorSide: 'north' | 'south' | 'east' | 'west',
+          isBlacksmith: boolean,
+        ) => {
+          const hy = Math.max(SEA_LEVEL + 1, this.sampleColumn(hx, hz).height);
+          const half = 3; // 7x7 footprint
+
+          for (let dz = -half; dz <= half; dz++) {
+            for (let dx = -half; dx <= half; dx++) {
+              const wx = hx + dx;
+              const wz = hz + dz;
+              const onWall = Math.abs(dx) === half || Math.abs(dz) === half;
+              const isCorner = Math.abs(dx) === half && Math.abs(dz) === half;
+
+              // Solid Cobblestone foundation down into sloped terrain
+              for (let fy = hy - 5; fy <= hy; fy++) {
+                setWB(wx, fy, wz, fy === hy && !onWall ? planksId : BlockId.COBBLESTONE);
+              }
+
+              // Clear interior & headroom up to roof
+              for (let ay = hy + 1; ay <= hy + 7; ay++) {
+                setWB(wx, ay, wz, BlockId.AIR);
+              }
+
+              // Walls (height 1..4)
+              if (onWall) {
+                for (let wyOff = 1; wyOff <= 4; wyOff++) {
+                  let mat: BlockId = isCorner ? logId : isBlacksmith && wyOff <= 2 ? BlockId.COBBLESTONE : planksId;
+
+                  // Doorway opening (1x2)
+                  const isDoor =
+                    (doorSide === 'north' && dz === -half && dx === 0) ||
+                    (doorSide === 'south' && dz === half && dx === 0) ||
+                    (doorSide === 'east' && dx === half && dz === 0) ||
+                    (doorSide === 'west' && dx === -half && dz === 0);
+                  if (isDoor && wyOff <= 2) {
+                    mat = BlockId.AIR;
+                  } else if (!isCorner && wyOff === 2 && (Math.abs(dx) === 1 || Math.abs(dz) === 1)) {
+                    // Glass windows on side walls
+                    if (!isDoor) mat = BlockId.GLASS;
+                  }
+                  setWB(wx, hy + wyOff, wz, mat);
+                }
+              }
+            }
+          }
+
+          // Stepped gable roof (overhanging 1 block for cozy silhouette)
+          for (let dz = -half - 1; dz <= half + 1; dz++) {
+            for (let dx = -half - 1; dx <= half + 1; dx++) {
+              const dist = Math.max(Math.abs(dx), Math.abs(dz));
+              if (dist === half + 1) {
+                setWB(hx + dx, hy + 4, hz + dz, logId);
+              } else if (dist === half) {
+                setWB(hx + dx, hy + 5, hz + dz, planksId);
+              } else if (dist <= half - 1) {
+                setWB(hx + dx, hy + 6, hz + dz, planksId);
+              }
+            }
+          }
+
+          // Interior lighting & functional workstations
+          setWB(hx, hy + 3, hz, BlockId.TORCH);
+          if (isBlacksmith) {
+            setWB(hx - 2, hy + 1, hz - 2, BlockId.CRAFTING_TABLE);
+            setWB(hx - 1, hy + 1, hz - 2, BlockId.FURNACE_IDLE);
+            setWB(hx + 2, hy + 1, hz - 2, BlockId.COBBLESTONE);
+            setWB(hx + 2, hy + 2, hz - 2, BlockId.COBBLESTONE);
+            setWB(hx + 2, hy + 3, hz - 2, BlockId.COBBLESTONE);
+            setWB(hx + 2, hy + 4, hz - 2, BlockId.COBBLESTONE);
+            setWB(hx + 2, hy + 5, hz - 2, BlockId.COBBLESTONE);
+            setWB(hx + 2, hy + 6, hz - 2, BlockId.COBBLESTONE);
+            setWB(hx + 2, hy + 7, hz - 2, BlockId.COBBLESTONE);
+          } else {
+            setWB(hx + 2, hy + 1, hz + 2, BlockId.CRAFTING_TABLE);
+          }
+        };
+
+        // NE Cottage (door west toward N-S road)
+        buildHouse(v.cx + 10, v.cz - 10, 'west', false);
+        // NW Blacksmith / Workshop (door south toward E-W road)
+        buildHouse(v.cx - 10, v.cz - 10, 'south', true);
+        // SW Cottage (door east toward N-S road)
+        buildHouse(v.cx - 10, v.cz + 10, 'east', false);
+
+        // SE Village Farm Plot (7x5 bordered garden with water channel)
+        const fx = v.cx + 10;
+        const fz = v.cz + 10;
+        const fy = Math.max(SEA_LEVEL + 1, this.sampleColumn(fx, fz).height);
+        for (let dz = -2; dz <= 2; dz++) {
+          for (let dx = -3; dx <= 3; dx++) {
+            const wx = fx + dx;
+            const wz = fz + dz;
+            const border = Math.abs(dx) === 3 || Math.abs(dz) === 2;
+            for (let sy = fy - 3; sy <= fy - 1; sy++) setWB(wx, sy, wz, BlockId.DIRT);
+            for (let ay = fy + 1; ay <= fy + 4; ay++) setWB(wx, ay, wz, BlockId.AIR);
+            if (border) {
+              setWB(wx, fy, wz, logId);
+            } else if (dx === 0) {
+              setWB(wx, fy, wz, BlockId.WATER);
+            } else {
+              setWB(wx, fy, wz, BlockId.DIRT);
+            }
+          }
+        }
+        setWB(fx - 3, fy + 1, fz - 2, BlockId.TORCH);
+        setWB(fx + 3, fy + 1, fz + 2, BlockId.TORCH);
+
+        // 4. Village Torch Lampposts along the gravel crossroads
+        const lampCoords: [number, number][] = [
+          [v.cx + 12, v.cz + 2],
+          [v.cx - 12, v.cz - 2],
+          [v.cx + 2, v.cz + 12],
+          [v.cx - 2, v.cz - 12],
+        ];
+        for (const [lx, lz] of lampCoords) {
+          const ly = Math.max(SEA_LEVEL + 1, this.sampleColumn(lx, lz).height);
+          setWB(lx, ly, lz, BlockId.COBBLESTONE);
+          setWB(lx, ly + 1, lz, logId);
+          setWB(lx, ly + 2, lz, logId);
+          setWB(lx, ly + 3, lz, logId);
+          setWB(lx, ly + 4, lz, BlockId.TORCH);
+        }
+      }
+    }
   }
 
   /**

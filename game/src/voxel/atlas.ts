@@ -421,6 +421,7 @@ export function getProceduralAtlas(): ProceduralAtlas {
 // ---------- Procedural Item & Block UI Icon Cache ----------
 
 const iconCache = new Map<string, string>();
+const iconCanvasCache = new Map<string, HTMLCanvasElement>();
 
 const TIER_COLORS: Record<string, [string, string]> = {
   wood: ['#9e7442', '#73512a'],
@@ -448,6 +449,15 @@ function drawPixelGrid(ctx: CanvasRenderingContext2D, rows: string[], palette: R
 
 export function getItemIconUrl(itemId: string, blockId?: BlockId): string {
   const cached = iconCache.get(itemId);
+  if (cached) return cached;
+  const c = renderItemIconCanvas(itemId, blockId);
+  const url = c.toDataURL();
+  iconCache.set(itemId, url);
+  return url;
+}
+
+export function renderItemIconCanvas(itemId: string, blockId?: BlockId): HTMLCanvasElement {
+  const cached = iconCanvasCache.get(itemId);
   if (cached) return cached;
 
   const atlas = getProceduralAtlas();
@@ -502,9 +512,8 @@ export function getItemIconUrl(itemId: string, blockId?: BlockId): string {
       drawTile(def.faces.east, 0, 0, 14, 14, 0.66);
       ctx.restore();
     }
-    const url = c.toDataURL();
-    iconCache.set(itemId, url);
-    return url;
+    iconCanvasCache.set(itemId, c);
+    return c;
   }
 
   // Tool icons: tool:<tier>_<kind>
@@ -595,9 +604,8 @@ export function getItemIconUrl(itemId: string, blockId?: BlockId): string {
         '................',
       ], pal);
     }
-    const url = c.toDataURL();
-    iconCache.set(itemId, url);
-    return url;
+    iconCanvasCache.set(itemId, c);
+    return c;
   }
 
   // Material & food icons
@@ -834,7 +842,6 @@ export function getItemIconUrl(itemId: string, blockId?: BlockId): string {
     ctx.fillRect(4, 4, 24, 24);
   }
 
-  const url = c.toDataURL();
-  iconCache.set(itemId, url);
-  return url;
+  iconCanvasCache.set(itemId, c);
+  return c;
 }

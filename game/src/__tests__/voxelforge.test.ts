@@ -279,4 +279,55 @@ describe('Player Physics: Water Fall-Damage Negation, Ledge-Safety & Creative Fl
     expect(invRestored.slots[0]?.durability).toBe(1999);
     expect(invRestored.slots[12]?.count).toBe(14);
   });
+
+  it('generates deterministic villages with well, roads, houses, crafting table, furnace, and supports 3D held-item switching', () => {
+    const gen = new TerrainGenerator('village-seed-777');
+    const v = gen.getNearestVillage(0, 0, 2);
+    expect(v).not.toBeNull();
+
+    // Scan chunks overlapping the village footprint to verify stamped village blocks
+    let hasCobble = false;
+    let hasGravel = false;
+    let hasGlass = false;
+    let hasCrafting = false;
+    let hasFurnace = false;
+    let hasTorch = false;
+
+    const minCx = Math.floor((v!.cx - 20) / CHUNK_SIZE);
+    const maxCx = Math.floor((v!.cx + 20) / CHUNK_SIZE);
+    const minCz = Math.floor((v!.cz - 20) / CHUNK_SIZE);
+    const maxCz = Math.floor((v!.cz + 20) / CHUNK_SIZE);
+
+    for (let cz = minCz; cz <= maxCz; cz++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const blocks = gen.generateChunk(cx, cz);
+        for (let i = 0; i < blocks.length; i++) {
+          const b = blocks[i];
+          if (b === BlockId.COBBLESTONE) hasCobble = true;
+          else if (b === BlockId.GRAVEL) hasGravel = true;
+          else if (b === BlockId.GLASS) hasGlass = true;
+          else if (b === BlockId.CRAFTING_TABLE) hasCrafting = true;
+          else if (b === BlockId.FURNACE_IDLE) hasFurnace = true;
+          else if (b === BlockId.TORCH) hasTorch = true;
+        }
+      }
+    }
+
+    expect(hasCobble).toBe(true);
+    expect(hasGravel).toBe(true);
+    expect(hasGlass).toBe(true);
+    expect(hasCrafting).toBe(true);
+    expect(hasFurnace).toBe(true);
+    expect(hasTorch).toBe(true);
+
+    // Verify switching held item between bare hand, 3D block, torch, and pickaxe succeeds cleanly
+    const scene = new THREE.Scene();
+    const cam = new THREE.PerspectiveCamera(75, 1, 0.1, 100);
+    const p = new PlayerController(scene, cam);
+    p.setHeldItem(createItemStack('tool:diamond_pickaxe', 1));
+    p.setHeldItem(createItemStack('block:grass', 16));
+    p.setHeldItem(createItemStack('block:torch', 8));
+    p.setHeldItem(null);
+    p.dispose();
+  });
 });

@@ -145,7 +145,15 @@ class VoxelForgeApp {
     if (this.menuChunks) return;
     this.menuSky = new SkySystem(this.menuScene);
     this.menuSky.timeOfDay = 0.24;
-    this.menuChunks = new ChunkManager(this.menuScene, 'voxelforge-title-2026', 5, true);
+    this.menuSky.setShadersEnabled(this.settings.shadersEnabled);
+    this.menuChunks = new ChunkManager(
+      this.menuScene,
+      'voxelforge-title-2026',
+      5,
+      true,
+      undefined,
+      this.settings.shadersEnabled,
+    );
     this.menuChunks.updateStreaming(0, 0, 12);
   }
 
@@ -170,9 +178,13 @@ class VoxelForgeApp {
     this.sound.applySettings(s);
     this.camera.fov = s.fov;
     this.camera.updateProjectionMatrix();
+    if (this.menuChunks) this.menuChunks.setShadersEnabled(s.shadersEnabled);
+    if (this.menuSky) this.menuSky.setShadersEnabled(s.shadersEnabled);
     if (this.session) {
       this.session.chunks.setRenderDistance(s.renderDistance);
       this.session.chunks.setSmoothLighting(s.smoothLighting);
+      this.session.chunks.setShadersEnabled(s.shadersEnabled);
+      this.session.sky.setShadersEnabled(s.shadersEnabled);
       this.session.meta.difficulty = s.difficulty;
     }
     saveSettings(this.settings);
@@ -224,9 +236,11 @@ class VoxelForgeApp {
       this.settings.renderDistance,
       this.settings.smoothLighting,
       saved?.deltas,
+      this.settings.shadersEnabled,
     );
     const sky = new SkySystem(this.scene);
     sky.timeOfDay = saved?.timeOfDay ?? 0.22;
+    sky.setShadersEnabled(this.settings.shadersEnabled);
 
     const player = new PlayerController(this.scene, this.camera);
     const spawn = saved?.spawn ?? chunks.generator.findSafeSpawn();
@@ -280,10 +294,11 @@ class VoxelForgeApp {
       lastAutosaveMs: performance.now(),
     };
 
-    // Stream immediate spawn chunks promptly
+    // Stream immediate spawn chunks promptly & sync 3D held item in hand
     chunks.updateStreaming(player.position.x, player.position.z, 12);
     this.ui.bindInventory(inventory);
     this.ui.creativeCatalogVisible = player.gameMode === 'creative';
+    this.syncViewmodel();
     this.ui.setScreen('playing');
     this.requestPointerLock();
   }
@@ -349,6 +364,7 @@ class VoxelForgeApp {
       const p = this.session.player.position;
       this.session.drops.spawn(item, p.x, p.y + 1.2, p.z);
     }
+    this.syncViewmodel();
     this.ui.setScreen('playing');
     this.requestPointerLock();
   }
@@ -407,6 +423,23 @@ class VoxelForgeApp {
       } else {
         this.ui.addChatMessage('Usage: /time set <day|night|dawn>');
       }
+    } else if (cmd === 'locate' && parts[1]?.toLowerCase() === 'village') {
+      const v = s.chunks.generator.getNearestVillage(s.player.position.x, s.player.position.z, 5);
+      if (v) {
+        const dist = Math.round(Math.hypot(v.cx - s.player.position.x, v.cz - s.player.position.z));
+        this.ui.addChatMessage(`Nearest ${v.wood} village at X:${v.cx} Y:${v.cy + 1} Z:${v.cz} (${dist} blocks away). Use /tp village to travel.`);
+      } else {
+        this.ui.addChatMessage('No village found nearby.');
+      }
+    } else if (cmd === 'tp' && parts[1]?.toLowerCase() === 'village') {
+      const v = s.chunks.generator.getNearestVillage(s.player.position.x, s.player.position.z, 5);
+      if (v) {
+        s.player.position.set(v.cx + 3.5, v.cy + 2.0, v.cz + 3.5);
+        s.player.velocity.set(0, 0, 0);
+        this.ui.addChatMessage(`Teleported to village at ${v.cx}, ${v.cy + 2}, ${v.cz}`);
+      } else {
+        this.ui.addChatMessage('No village found nearby.');
+      }
     } else if (cmd === 'tp' && parts.length >= 4) {
       const x = Number(parts[1]);
       const y = Number(parts[2]);
@@ -421,6 +454,7 @@ class VoxelForgeApp {
       const count = Math.max(1, Math.min(64, Number(parts[2] ?? 1) || 1));
       if (getItemDef(itemId)) {
         s.inventory.addItem(createItemStack(itemId, count));
+        this.syncViewmodel();
         this.ui.addChatMessage(`Gave ${count} × ${getItemDef(itemId)!.name}`);
       } else {
         this.ui.addChatMessage(`Unknown item ID: ${itemId}`);
@@ -428,7 +462,7 @@ class VoxelForgeApp {
     } else if (cmd === 'seed') {
       this.ui.addChatMessage(`World Seed: ${s.meta.seed}`);
     } else {
-      this.ui.addChatMessage('Commands: /gamemode <survival|creative>, /time set <day|night>, /tp <x> <y> <z>, /give <id> [n], /seed');
+      this.ui.addChatMessage('Commands: /locate village, /tp village, /gamemode <survival|creative>, /time set <day|night>, /tp <x> <y> <z>, /give <id> [n], /seed');
     }
   }
 
@@ -540,6 +574,15 @@ class VoxelForgeApp {
         return;
       }
 
+      if (e.code === 'F4') {
+        e.preventDefault();
+        this.settings.shadersEnabled = !this.settings.shadersEnabled;
+        this.ui.setSettings(this.settings);
+        this.applySettings(this.settings);
+        this.ui.showToast(`Shaders: ${this.settings.shadersEnabled ? 'ON' : 'OFF'}`);
+        return;
+      }
+
       if (e.code === 'Escape') {
         if (this.ui.chatOpen) {
           this.ui.closeChat();
@@ -603,6 +646,7 @@ class VoxelForgeApp {
             0.55,
           );
           this.session.player.triggerSwing();
+          this.syncViewmodel();
         }
         return;
       }
@@ -680,35 +724,7 @@ class VoxelForgeApp {
   private syncViewmodel() {
     const s = this.session;
     if (!s) return;
-    const held = s.inventory.getHeldItem();
-    if (!held) {
-      s.player.setViewmodelColor(0xd7a882, false);
-      return;
-    }
-    const def = getItemDef(held.itemId);
-    if (def?.toolCategory) {
-      const colors: Record<number, number> = {
-        1: 0x9e7442,
-        2: 0x8e8e94,
-        3: 0xd47742,
-        4: 0xd8dde2,
-        5: 0xf6cf3e,
-        6: 0x53e4ea,
-        7: 0x4d4652,
-      };
-      s.player.setViewmodelColor(colors[def.toolTier ?? 1] ?? 0xaaaaaa, true);
-    } else if (def?.blockId !== undefined) {
-      const tint: Partial<Record<BlockId, number>> = {
-        [BlockId.GRASS]: 0x62a844,
-        [BlockId.DIRT]: 0x866043,
-        [BlockId.STONE]: 0x828287,
-        [BlockId.OAK_PLANKS]: 0xac8652,
-        [BlockId.TORCH]: 0xffb233,
-      };
-      s.player.setViewmodelColor(tint[def.blockId] ?? 0x9a8d7a, false);
-    } else {
-      s.player.setViewmodelColor(0xc8b298, false);
-    }
+    s.player.setHeldItem(s.inventory.getHeldItem());
   }
 
   private handlePrimaryClick() {
@@ -771,6 +787,7 @@ class VoxelForgeApp {
       s.inventory.consumeHeld(1);
       s.player.triggerSwing();
       this.sound.playPickup();
+      this.syncViewmodel();
       return;
     }
 
@@ -877,6 +894,8 @@ class VoxelForgeApp {
         },
       );
 
+      const nearestVillage = s.chunks.generator.getNearestVillage(s.player.position.x, s.player.position.z, 2);
+
       s.mobs.update(
         dt,
         s.player.position,
@@ -884,6 +903,7 @@ class VoxelForgeApp {
         this.settings.difficulty,
         (x, y, z) => s.chunks.getBlock(x, y, z),
         (x, z) => s.chunks.isChunkLoaded(x, z),
+        nearestVillage,
       );
     }
 
@@ -961,10 +981,14 @@ class VoxelForgeApp {
       this.saveActiveWorld(true);
     }
 
-    // Compute compass facing + biome for F3 HUD
+    // Compute compass facing + biome + nearest village for F3 HUD
     const yawNorm = (((-s.player.yaw * 180) / Math.PI) % 360 + 360) % 360;
     const facing = yawNorm < 45 || yawNorm >= 315 ? 'North (-Z)' : yawNorm < 135 ? 'East (+X)' : yawNorm < 225 ? 'South (+Z)' : 'West (-X)';
     const col = s.chunks.generator.sampleColumn(Math.floor(s.player.position.x), Math.floor(s.player.position.z));
+    const vNear = s.chunks.generator.getNearestVillage(s.player.position.x, s.player.position.z, 3);
+    const nearestVillageText = vNear
+      ? `Village: ${vNear.cx},${vNear.cz} (${Math.round(Math.hypot(vNear.cx - s.player.position.x, vNear.cz - s.player.position.z))}m)`
+      : 'Village: none nearby';
 
     this.ui.updateTick(dt, {
       health: s.player.health,
@@ -986,6 +1010,8 @@ class VoxelForgeApp {
       dropCount: s.drops.getCount(),
       timeOfDay: s.sky.timeOfDay,
       seed: s.meta.seed,
+      shadersEnabled: this.settings.shadersEnabled,
+      nearestVillageText,
     });
   }
 

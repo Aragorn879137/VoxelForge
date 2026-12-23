@@ -3,7 +3,7 @@ import { BlockId, isBlockLiquid, isBlockSolid } from '../voxel/blocks';
 import { Difficulty, SEA_LEVEL } from '../voxel/constants';
 import { createItemStack, ItemStack } from '../inventory/items';
 
-export type MobKind = 'cow' | 'sheep' | 'pig' | 'zombie';
+export type MobKind = 'cow' | 'sheep' | 'pig' | 'zombie' | 'villager';
 
 interface MobEntity {
   id: number;
@@ -188,6 +188,64 @@ function buildZombie(): {
   return { root, headPivot, limbs, materials, baseColors, height: 1.85 };
 }
 
+function buildVillager(): {
+  root: THREE.Group;
+  headPivot: THREE.Group;
+  limbs: THREE.Group[];
+  materials: THREE.MeshLambertMaterial[];
+  baseColors: number[];
+  height: number;
+} {
+  const root = new THREE.Group();
+  const materials: THREE.MeshLambertMaterial[] = [];
+  const baseColors: number[] = [];
+
+  const skin = 0xc5926e;
+  const robePalette = [0x6e472b, 0x3b6e3c, 0x7c3434, 0x4b537a];
+  const robe = robePalette[Math.floor(Math.random() * robePalette.length)];
+  const trim = 0x452b18;
+
+  // Robe body
+  const torso = makePart(0.5, 0.78, 0.3, robe, materials, baseColors);
+  torso.position.set(0, 1.0, 0);
+  root.add(torso);
+
+  // Classic folded villager arms across chest
+  const foldedArms = makePart(0.68, 0.22, 0.24, robe, materials, baseColors);
+  foldedArms.position.set(0, 1.12, 0.16);
+  root.add(foldedArms);
+
+  // Tall villager head with iconic nose & brow
+  const headPivot = new THREE.Group();
+  headPivot.position.set(0, 1.4, 0);
+  const head = makePart(0.44, 0.56, 0.44, skin, materials, baseColors);
+  head.position.set(0, 0.28, 0);
+  const brow = makePart(0.42, 0.06, 0.05, 0x4a3122, materials, baseColors);
+  brow.position.set(0, 0.36, 0.225);
+  const eyeL = makePart(0.08, 0.07, 0.04, 0x267542, materials, baseColors);
+  eyeL.position.set(-0.11, 0.28, 0.225);
+  const eyeR = makePart(0.08, 0.07, 0.04, 0x267542, materials, baseColors);
+  eyeR.position.set(0.11, 0.28, 0.225);
+  const nose = makePart(0.12, 0.22, 0.14, 0xb4805c, materials, baseColors);
+  nose.position.set(0, 0.18, 0.26);
+  headPivot.add(head, brow, eyeL, eyeR, nose);
+  root.add(headPivot);
+
+  // 2 articulated legs
+  const limbs: THREE.Group[] = [];
+  for (const lx of [-0.14, 0.14]) {
+    const legPivot = new THREE.Group();
+    legPivot.position.set(lx, 0.62, 0);
+    const leg = makePart(0.2, 0.62, 0.2, trim, materials, baseColors);
+    leg.position.set(0, -0.31, 0);
+    legPivot.add(leg);
+    root.add(legPivot);
+    limbs.push(legPivot);
+  }
+
+  return { root, headPivot, limbs, materials, baseColors, height: 1.95 };
+}
+
 export class MobManager {
   private mobs: MobEntity[] = [];
   private nextId = 1;
@@ -200,11 +258,16 @@ export class MobManager {
   constructor(private scene: THREE.Scene) {}
 
   spawnMob(kind: MobKind, x: number, y: number, z: number): MobEntity {
-    const built = kind === 'zombie' ? buildZombie() : buildQuadruped(kind);
+    const built =
+      kind === 'zombie'
+        ? buildZombie()
+        : kind === 'villager'
+          ? buildVillager()
+          : buildQuadruped(kind);
     built.root.position.set(x, y, z);
     this.scene.add(built.root);
 
-    const maxHealth = kind === 'zombie' ? 16 : kind === 'cow' ? 10 : 8;
+    const maxHealth = kind === 'zombie' || kind === 'villager' ? 16 : kind === 'cow' ? 10 : 8;
     const mob: MobEntity = {
       id: this.nextId++,
       kind,
@@ -222,7 +285,7 @@ export class MobManager {
       walkPhase: Math.random() * 10,
       attackCooldown: 0,
       onGround: false,
-      radius: kind === 'zombie' ? 0.36 : 0.46,
+      radius: kind === 'zombie' || kind === 'villager' ? 0.36 : 0.46,
       ...built,
     };
     this.mobs.push(mob);
@@ -324,6 +387,7 @@ export class MobManager {
     difficulty: Difficulty,
     getBlock: (x: number, y: number, z: number) => BlockId,
     isChunkLoaded: (x: number, z: number) => boolean,
+    nearestVillage?: { cx: number; cz: number } | null,
   ) {
     // Despawn hostiles on peaceful or far away
     for (let i = this.mobs.length - 1; i >= 0; i--) {
@@ -351,7 +415,8 @@ export class MobManager {
     this.spawnTimer -= dt;
     if (this.spawnTimer <= 0) {
       this.spawnTimer = 3.2;
-      const passiveCount = this.mobs.filter((m) => !m.hostile).length;
+      const passiveCount = this.mobs.filter((m) => !m.hostile && m.kind !== 'villager').length;
+      const villagerCount = this.mobs.filter((m) => m.kind === 'villager').length;
       const hostileCount = this.mobs.filter((m) => m.hostile).length;
 
       const trySpawnKind = (kind: MobKind) => {
@@ -369,6 +434,19 @@ export class MobManager {
       if (passiveCount < 10) {
         const kinds: MobKind[] = ['cow', 'sheep', 'pig'];
         trySpawnKind(kinds[Math.floor(Math.random() * kinds.length)]);
+      }
+      if (nearestVillage && villagerCount < 4) {
+        const vDist = Math.hypot(nearestVillage.cx - playerPos.x, nearestVillage.cz - playerPos.z);
+        if (vDist < 62) {
+          const vx = Math.floor(nearestVillage.cx + (Math.random() - 0.5) * 20);
+          const vz = Math.floor(nearestVillage.cz + (Math.random() - 0.5) * 20);
+          if (isChunkLoaded(vx, vz)) {
+            const sy = this.findSurfaceY(vx, vz, getBlock);
+            if (sy !== null) {
+              this.spawnMob('villager', vx + 0.5, sy, vz + 0.5);
+            }
+          }
+        }
       }
       if (isNight && difficulty !== 'peaceful' && hostileCount < (difficulty === 'normal' ? 6 : 3)) {
         trySpawnKind('zombie');
@@ -504,6 +582,9 @@ export class MobManager {
           mob.limbs[1].rotation.x = -swing;
           mob.limbs[2].rotation.x = -Math.PI * 0.46 + swing * 0.15;
           mob.limbs[3].rotation.x = -Math.PI * 0.46 - swing * 0.15;
+        } else if (mob.kind === 'villager') {
+          mob.limbs[0].rotation.x = swing;
+          mob.limbs[1].rotation.x = -swing;
         } else {
           mob.limbs[0].rotation.x = swing;
           mob.limbs[1].rotation.x = -swing;
@@ -511,7 +592,8 @@ export class MobManager {
           mob.limbs[3].rotation.x = swing;
         }
       } else {
-        for (let l = 0; l < (mob.kind === 'zombie' ? 2 : 4); l++) {
+        const legCount = mob.kind === 'zombie' || mob.kind === 'villager' ? 2 : 4;
+        for (let l = 0; l < legCount; l++) {
           mob.limbs[l].rotation.x *= Math.pow(0.05, dt);
         }
       }

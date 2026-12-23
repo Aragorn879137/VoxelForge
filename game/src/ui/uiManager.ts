@@ -38,6 +38,8 @@ export interface HudState {
   dropCount: number;
   timeOfDay: number;
   seed: string;
+  shadersEnabled: boolean;
+  nearestVillageText: string;
 }
 
 export interface UiCallbacks {
@@ -210,7 +212,7 @@ export class UiManager {
       const input = document.createElement('input');
       input.className = 'chat-input';
       input.type = 'text';
-      input.placeholder = 'Type a command (/gamemode creative, /time set day, /help)...';
+      input.placeholder = 'Type a command (/locate village, /gamemode creative, /time set day)...';
       input.value = initialInput ?? '';
       input.addEventListener('keydown', (e) => {
         e.stopPropagation();
@@ -276,12 +278,13 @@ export class UiManager {
       const mins = Math.floor((((hud.timeOfDay * 24) + 6) % 1) * 60);
       const clock = `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
       this.f3El.textContent =
-        `VoxelForge 1.0  |  ${hud.fps} FPS\n` +
+        `VoxelForge 1.0  |  ${hud.fps} FPS  |  Shaders: ${hud.shadersEnabled ? 'ON' : 'OFF'} (F4)\n` +
         `XYZ: ${hud.x.toFixed(2)} / ${hud.y.toFixed(2)} / ${hud.z.toFixed(2)}\n` +
         `Chunk: ${cx}, ${cz}  |  Loaded: ${hud.loadedChunks}\n` +
         `Biome: ${hud.biome}  |  Facing: ${hud.facing}\n` +
         `Mode: ${hud.gameMode}${hud.flying ? ' (Flying)' : ''}  |  Time: ${clock}\n` +
-        `Mobs: ${hud.mobCount}  |  Drops: ${hud.dropCount}  |  Seed: ${hud.seed}`;
+        `Mobs: ${hud.mobCount}  |  Drops: ${hud.dropCount}  |  ${hud.nearestVillageText}\n` +
+        `Seed: ${hud.seed}`;
     } else {
       this.f3El.style.display = 'none';
     }
@@ -612,8 +615,11 @@ export class UiManager {
             <input type="range" id="set-svol" min="0" max="1" step="0.05" value="${s.sfxVolume}" />
           </div>
           <div class="setting-item">
-            <div class="setting-header"><span>Smooth Lighting (AO)</span></div>
-            <button class="vf-btn small" id="set-ao">${s.smoothLighting ? 'ON' : 'OFF'}</button>
+            <div class="setting-header"><span>Video Lighting &amp; Shaders</span></div>
+            <div style="display:flex;gap:8px">
+              <button class="vf-btn small" id="set-ao">AO: ${s.smoothLighting ? 'ON' : 'OFF'}</button>
+              <button class="vf-btn small${s.shadersEnabled ? ' primary' : ''}" id="set-shaders">Shaders: ${s.shadersEnabled ? 'ON' : 'OFF'}</button>
+            </div>
           </div>
           <div class="setting-item">
             <div class="setting-header"><span>Audio &amp; Display</span></div>
@@ -676,7 +682,16 @@ export class UiManager {
     aoBtn.addEventListener('click', () => {
       this.cb.onUiClick();
       this.settings.smoothLighting = !this.settings.smoothLighting;
-      aoBtn.textContent = this.settings.smoothLighting ? 'ON' : 'OFF';
+      aoBtn.textContent = `AO: ${this.settings.smoothLighting ? 'ON' : 'OFF'}`;
+      emit();
+    });
+
+    const shaderBtn = wrap.querySelector('#set-shaders') as HTMLButtonElement;
+    shaderBtn.addEventListener('click', () => {
+      this.cb.onUiClick();
+      this.settings.shadersEnabled = !this.settings.shadersEnabled;
+      shaderBtn.textContent = `Shaders: ${this.settings.shadersEnabled ? 'ON' : 'OFF'}`;
+      shaderBtn.classList.toggle('primary', this.settings.shadersEnabled);
       emit();
     });
 

@@ -17,12 +17,14 @@ interface LoadedChunk {
 export interface VoxelShaderUniforms {
   uAtlas: { value: THREE.Texture };
   uSunLevel: { value: number };
+  uSunDir: { value: THREE.Vector3 };
   uDayColor: { value: THREE.Color };
   uNightColor: { value: THREE.Color };
   uFogColor: { value: THREE.Color };
   uFogNear: { value: number };
   uFogFar: { value: number };
   uTime: { value: number };
+  uShaders: { value: number };
 }
 
 function createVoxelMaterial(uniforms: VoxelShaderUniforms, translucent: boolean): THREE.ShaderMaterial {
@@ -32,19 +34,35 @@ function createVoxelMaterial(uniforms: VoxelShaderUniforms, translucent: boolean
     depthWrite: !translucent,
     side: translucent ? THREE.DoubleSide : THREE.FrontSide,
     vertexShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uShaders;
+
       attribute vec2 aTile;
       attribute vec3 color;
 
       varying vec2 vUv;
       varying vec2 vTile;
       varying vec3 vLight;
+      varying vec3 vNormal;
+      varying vec3 vWorldPos;
       varying float vFogDepth;
 
       void main() {
         vUv = uv;
         vTile = aTile;
         vLight = color;
-        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        vNormal = normal;
+
+        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+        // Gentle animated wave displacement on water surfaces when Shaders mode is ON
+        bool isWater = (abs(aTile.x - (7.0 / 16.0)) < 0.01 && aTile.y < 0.01);
+        if (uShaders > 0.5 && isWater) {
+          float wave = sin(worldPos.x * 1.35 + uTime * 2.1) * cos(worldPos.z * 1.25 + uTime * 1.75) * 0.055;
+          worldPos.y += wave;
+        }
+
+        vWorldPos = worldPos.xyz;
+        vec4 mvPosition = viewMatrix * worldPos;
         vFogDepth = -mvPosition.z;
         gl_Position = projectionMatrix * mvPosition;
       }
@@ -52,15 +70,20 @@ function createVoxelMaterial(uniforms: VoxelShaderUniforms, translucent: boolean
     fragmentShader: /* glsl */ `
       uniform sampler2D uAtlas;
       uniform float uSunLevel;
+      uniform vec3 uSunDir;
       uniform vec3 uDayColor;
       uniform vec3 uNightColor;
       uniform vec3 uFogColor;
       uniform float uFogNear;
       uniform float uFogFar;
+      uniform float uTime;
+      uniform float uShaders;
 
       varying vec2 vUv;
       varying vec2 vTile;
       varying vec3 vLight;
+      varying vec3 vNormal;
+      varying vec3 vWorldPos;
       varying float vFogDepth;
 
       void main() {
@@ -73,18 +96,69 @@ function createVoxelMaterial(uniforms: VoxelShaderUniforms, translucent: boolean
         float skyFactor = vLight.g;
         float blkFactor = vLight.b;
 
-        vec3 skyTint = mix(uNightColor, uDayColor, uSunLevel);
-        vec3 skyLight = skyTint * (0.14 + 0.86 * uSunLevel) * skyFactor;
-        vec3 torchLight = vec3(1.0, 0.78, 0.44) * (blkFactor * blkFactor * 0.9 + blkFactor * 0.28);
-        vec3 ambientFloor = vec3(0.055, 0.065, 0.095);
-        vec3 totalLight = min(vec3(1.15), max(ambientFloor, skyLight + torchLight)) * aoShade;
+        vec3 finalRgb;
+        float alpha = texColor.a;
 
-        vec3 finalRgb = texColor.rgb * totalLight;
+        if (uShaders < 0.5) {
+          // Classic crisp voxel rendering
+          vec3 skyTint = mix(uNightColor, uDayColor, uSunLevel);
+          vec3 skyLight = skyTint * (0.14 + 0.86 * uSunLevel) * skyFactor;
+          vec3 torchLight = vec3(1.0, 0.78, 0.44) * (blkFactor * blkFactor * 0.9 + blkFactor * 0.28);
+          vec3 ambientFloor = vec3(0.055, 0.065, 0.095);
+          vec3 totalLight = min(vec3(1.15), max(ambientFloor, skyLight + torchLight)) * aoShade;
 
-        float fogFactor = smoothstep(uFogNear, uFogFar, vFogDepth);
-        finalRgb = mix(finalRgb, uFogColor, fogFactor);
+          finalRgb = texColor.rgb * totalLight;
+          float fogFactor = smoothstep(uFogNear, uFogFar, vFogDepth);
+          finalRgb = mix(finalRgb, uFogColor, fogFactor);
+        } else {
+          // Enhanced Shaders Video Mode: directional sun + cool sky shadow bounce + water specular + atmospheric haze
+          vec3 N = normalize(vNormal);
+          vec3 L = normalize(uSunDir);
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          bool isWater = (abs(vTile.x - (7.0 / 16.0)) < 0.01 && vTile.y < 0.01);
 
-        gl_FragColor = vec4(finalRgb, texColor.a);
+          float sunVis = smoothstep(0.05, 0.3, uSunLevel);
+          float ndl = max(0.0, dot(N, L));
+          float directMask = pow(skyFactor, 2.2) * sunVis;
+
+          vec3 warmSun = mix(vec3(1.25, 0.72, 0.42), vec3(1.18, 1.10, 0.96), smoothstep(0.15, 0.75, uSunLevel));
+          vec3 coolShadow = mix(vec3(0.18, 0.24, 0.44), vec3(0.56, 0.70, 0.92), uSunLevel);
+
+          vec3 sunContrib = warmSun * (0.18 + 0.92 * ndl) * directMask;
+          vec3 hemiBounce = coolShadow * (0.28 + 0.44 * skyFactor) * (0.3 + 0.7 * max(0.0, N.y * 0.5 + 0.5));
+
+          float flicker = 1.0 + 0.045 * sin(uTime * 7.2 + vWorldPos.x * 2.9 + vWorldPos.z * 2.3);
+          vec3 torchLight = vec3(1.15, 0.72, 0.34) * (blkFactor * blkFactor * 1.15 + blkFactor * 0.32) * flicker;
+
+          vec3 totalLight = max(vec3(0.05, 0.06, 0.10), sunContrib + hemiBounce + torchLight) * pow(aoShade, 1.12);
+          finalRgb = texColor.rgb * totalLight;
+
+          if (isWater) {
+            // Animated dual-wave normal perturbation + Fresnel sky reflection + sun shimmer
+            float w1 = sin(vWorldPos.x * 2.6 + uTime * 2.4 + vWorldPos.z * 1.1);
+            float w2 = cos(vWorldPos.z * 2.8 - uTime * 2.0 + vWorldPos.x * 0.9);
+            vec3 waterN = normalize(N + vec3(w1 * 0.08, 0.0, w2 * 0.08));
+            float fresnel = pow(1.0 - max(0.0, dot(waterN, V)), 3.0);
+            vec3 skyRefl = mix(uFogColor * 0.85, vec3(0.86, 0.94, 1.0) * (0.2 + 0.8 * uSunLevel), 0.5);
+            vec3 H = normalize(L + V);
+            float spec = pow(max(0.0, dot(waterN, H)), 48.0) * directMask * 1.4;
+            finalRgb = mix(finalRgb * vec3(0.75, 0.96, 1.08), skyRefl, clamp(fresnel * 0.65, 0.08, 0.72));
+            finalRgb += warmSun * spec;
+            alpha = clamp(texColor.a + fresnel * 0.22, 0.62, 0.92);
+          }
+
+          // Subtle filmic contrast & vibrancy curve
+          finalRgb = (finalRgb * (2.25 * finalRgb + 0.08)) / (finalRgb * (2.05 * finalRgb + 0.42) + 0.05);
+
+          // Atmospheric sun-scatter distance fog
+          vec3 viewDir = normalize(vWorldPos - cameraPosition);
+          float sunScatter = pow(max(0.0, dot(viewDir, L)), 6.0) * sunVis;
+          vec3 scatterFog = mix(uFogColor, warmSun * 0.92, sunScatter * 0.42);
+          float fogFactor = smoothstep(uFogNear * 0.78, uFogFar * 1.02, vFogDepth);
+          finalRgb = mix(finalRgb, scatterFog, fogFactor);
+        }
+
+        gl_FragColor = vec4(finalRgb, alpha);
       }
     `,
   });
@@ -130,6 +204,7 @@ export class ChunkManager {
     renderDistance: number,
     smoothLighting: boolean,
     initialDeltas?: Record<string, [number, number][]>,
+    shadersEnabled = false,
   ) {
     this.scene = scene;
     this.seed = seed;
@@ -147,12 +222,14 @@ export class ChunkManager {
     this.uniforms = {
       uAtlas: { value: atlas.texture },
       uSunLevel: { value: 1.0 },
+      uSunDir: { value: new THREE.Vector3(0.4, 0.85, -0.25).normalize() },
       uDayColor: { value: new THREE.Color(0xffffff) },
       uNightColor: { value: new THREE.Color(0x3a4a7a) },
       uFogColor: { value: new THREE.Color(0x8ec5ff) },
       uFogNear: { value: (renderDistance - 2.5) * CHUNK_SIZE },
       uFogFar: { value: (renderDistance - 0.3) * CHUNK_SIZE },
       uTime: { value: 0 },
+      uShaders: { value: shadersEnabled ? 1.0 : 0.0 },
     };
 
     this.opaqueMaterial = createVoxelMaterial(this.uniforms, false);
@@ -256,6 +333,10 @@ export class ChunkManager {
     for (const chunk of this.chunks.values()) {
       this.postWorker({ type: 'remesh', cx: chunk.cx, cz: chunk.cz });
     }
+  }
+
+  setShadersEnabled(enabled: boolean) {
+    this.uniforms.uShaders.value = enabled ? 1.0 : 0.0;
   }
 
   updateStreaming(playerX: number, playerZ: number, maxDispatchPerFrame = 3) {

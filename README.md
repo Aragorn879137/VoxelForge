@@ -39,7 +39,8 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 | `1–9` / Scroll Wheel | Select hotbar slot |
 | `Q` | Drop held item |
 | `E` | Open Inventory (with 2×2 crafting, Recipe Book, & Creative Catalog) |
-| `T` or `/` | Open chat & commands (`/gamemode`, `/time`, `/tp`, `/give`, `/seed`) |
-| `F3` | Toggle debug overlay (FPS, XYZ, Chunk, Biome) |
+| `T` or `/` | Open chat & commands (`/locate village`, `/tp village`, `/gamemode`, `/time`, `/tp`, `/give`, `/seed`) |
+| `F3` | Toggle debug overlay (FPS, XYZ, Chunk, Biome, Shaders, Nearest Village) |
+| `F4` | Toggle Shaders video mode (sun lighting, animated water reflections, 3D clouds) |
 | `F11` or `Alt+Enter` | Toggle Borderless Fullscreen |
 | `Esc` | Pause menu |
